@@ -52,6 +52,7 @@
 #include "lib/vtep.h"
 #include "lib/subnet.h"
 #include "lib/socket_lb.h"
+#include "lib/pmtud.h"
 
 static __always_inline int
 lxc_deliver_to_host(struct __ctx_buff *ctx, __u32 src_sec_identity)
@@ -949,6 +950,14 @@ static __always_inline int handle_ipv6_from_lxc(struct __ctx_buff *ctx, __u32 *d
 		return DROP_UNKNOWN_CT;
 	}
 
+	/* We only drop and respond with FN on egress traffic leaving the pod */
+	if (CONFIG(mtu_north_south) &&
+	    (ct_status == CT_NEW || ct_status == CT_ESTABLISHED || ct_status == CT_REPLY) &&
+	    endpoint_is_external(info) &&
+	    external_ipv6_too_big(ctx, ip6, l4_off)) {
+		return tail_call_internal(ctx, CILIUM_CALL_PMTUD, ext_err);
+	}
+
 	switch (ct_status) {
 	case CT_NEW:
 ct_recreate6:
@@ -1496,6 +1505,14 @@ static __always_inline int handle_ipv4_from_lxc(struct __ctx_buff *ctx, __u32 *d
 		break;
 	default:
 		return DROP_UNKNOWN_CT;
+	}
+
+	/* We only drop and respond with FN on egress traffic leaving the pod */
+	if (CONFIG(mtu_north_south) &&
+	    (ct_status == CT_NEW || ct_status == CT_ESTABLISHED || ct_status == CT_REPLY) &&
+	    endpoint_is_external(info) &&
+	    ipv4_needs_frag(ctx, ip4, l4_off)) {
+		return tail_call_internal(ctx, CILIUM_CALL_PMTUD, ext_err);
 	}
 
 	switch (ct_status) {
