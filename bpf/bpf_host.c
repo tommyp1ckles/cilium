@@ -57,6 +57,7 @@
 #include "lib/vtep.h"
 #include "lib/subnet.h"
 #include "lib/health_check.h"
+#include "lib/pmtud.h"
 
  #define host_egress_policy_hook(ctx, src_sec_identity, ext_err) CTX_ACT_OK
  #define host_wg_encrypt_hook(ctx, proto, src_sec_identity)			\
@@ -659,7 +660,7 @@ handle_ipv4(struct __ctx_buff *ctx, __u32 secctx,
 			if (unlikely(ct_buffer->ret < 0) && ct_buffer->ret != DROP_CT_UNKNOWN_PROTO)
 				return ct_buffer->ret;
 			need_hostfw = true;
-			is_host_id = secctx == HOST_ID;
+   			is_host_id = secctx == HOST_ID;
 		}
 	} else {
 		/* Verifier workaround: R5 invalid mem access 'scalar'. */
@@ -1505,6 +1506,92 @@ drop_err:
 					  METRIC_EGRESS);
 }
 
+/* handle_mtu_north_south performs north-south MTU checks on host-originated
+ * traffic, dropping oversized packets to external destinations and replying
+ * with ICMP frag-needed containing the N/S MTU.
+ *
+ * Only returns error on revalidate or tail call errors.
+ */
+static __always_inline int
+handle_mtu_north_south(struct __ctx_buff *ctx, __be16 proto, __s8 *ext_err __maybe_unused)
+{
+	const struct remote_endpoint_info *info __maybe_unused;
+	void *data __maybe_unused, *data_end __maybe_unused;
+	int l4_off __maybe_unused;
+
+	if (!CONFIG(mtu_north_south))
+		return CTX_ACT_OK;
+
+	/* If ctx_full_len is below the mtu_north_south then the underlying
+	 * gso_check will also be false. Therefore we can skipping revalidating
+	 * header data and continue.
+	 */
+	if (ctx_full_len(ctx) <= (__u32)CONFIG(mtu_north_south) + ETH_HLEN)
+		return CTX_ACT_OK;
+
+	/* Forwarded packets, such as nodeport replies, have no local socket.
+	 * N/S PMTUD on NodePort ingress traffic needs to be done elsewhere
+	 * (i.e. lxc ingress for DSR, from netdev for general KPR).
+	 */
+	if (!ctx->sk)
+		return CTX_ACT_OK;
+
+	/* Tunnel and encrypted outer packets go to remote nodes, never to
+	 * north-south destinations.
+	 */
+	if (ctx_is_overlay(ctx) || ctx_is_encrypt(ctx))
+		return CTX_ACT_OK;
+
+	switch (proto) {
+	case bpf_htons(ETH_P_IP): {
+		struct iphdr *ip4;
+
+		if (!CONFIG(enable_ipv4))
+			break;
+
+		if (!revalidate_data(ctx, &data, &data_end, &ip4))
+			return DROP_INVALID;
+
+		l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
+		if (!ipv4_needs_frag(ctx, ip4, l4_off))
+			break;
+
+		info = lookup_ip4_remote_endpoint(ip4->daddr, 0);
+		if (endpoint_is_external(info))
+			return tail_call_internal(ctx, CILIUM_CALL_PMTUD_NETDEV, ext_err);
+		break;
+	}
+#ifdef ENABLE_IPV6
+	case bpf_htons(ETH_P_IPV6): {
+		struct ipv6hdr *ip6;
+		__u8 nexthdr;
+		int hdrlen;
+
+		if (!revalidate_data(ctx, &data, &data_end, &ip6))
+			return DROP_INVALID;
+
+		nexthdr = ip6->nexthdr;
+		hdrlen = ipv6_hdrlen(ctx, &nexthdr);
+		if (hdrlen < 0)
+			break;
+
+		l4_off = ETH_HLEN + hdrlen;
+		if (!external_ipv6_too_big(ctx, ip6, l4_off))
+			break;
+
+		info = lookup_ip6_remote_endpoint((union v6addr *)&ip6->daddr, 0);
+		if (endpoint_is_external(info))
+			return tail_call_internal(ctx, CILIUM_CALL_PMTUD_NETDEV, ext_err);
+		break;
+	}
+#endif /* ENABLE_IPV6 */
+	default:
+		break;
+	}
+
+	return CTX_ACT_OK;
+}
+
 /* cil_to_netdev continuation running in its own tail call.
  */
 static __always_inline int
@@ -1516,6 +1603,10 @@ cil_to_netdev_cont(struct __ctx_buff *ctx, __u32 src_sec_identity,
 	__s8 ext_err = 0;
 
 	ret = host_egress_policy_hook(ctx, src_sec_identity, &ext_err);
+	if (IS_ERR(ret))
+		goto drop_err;
+
+	ret = handle_mtu_north_south(ctx, proto, &ext_err);
 	if (IS_ERR(ret))
 		goto drop_err;
 
