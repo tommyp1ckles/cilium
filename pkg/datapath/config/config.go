@@ -130,6 +130,10 @@ type Config struct {
 	// subsequent calls to NodeConfigurationChanged().
 	DeviceMTU int
 
+	// MTUNorthSouth is the MTU enforced on external (north-south) traffic.
+	// Zero means north-south MTU enforcement is disabled.
+	MTUNorthSouth int
+
 	// RouteMTU is the MTU used on the network.
 	// This field is immutable at runtime. The value will not change in
 	// subsequent calls to NodeConfigurationChanged().

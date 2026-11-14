@@ -47,7 +47,7 @@ var (
 		RoutePostEncryptMTU: calcMtu.RoutePostEncryptMTU,
 	}
 	mtuConfig = mtu.NewConfiguration(0, false, false, false, false)
-	calcMtu   = mtuConfig.Calculate(100)
+	calcMtu   = mtuConfig.Calculate(100, 0)
 	nh        = linuxNodeHandler{
 		nodeConfig: nodeConfig,
 		datapathConfig: DatapathConfiguration{

@@ -232,6 +232,7 @@ func newLocalNodeConfig(
 		SNATCollisionRetries:           nat.SnatCollisionRetries,
 		HostEndpointID:                 hostEndpointID,
 		DeviceMTU:                      mtuRoute.DeviceMTU,
+		MTUNorthSouth:                  mtuRoute.MTUNorthSouth,
 		RouteMTU:                       mtuRoute.RouteMTU,
 		RoutePostEncryptMTU:            mtuRoute.RoutePostEncryptMTU,
 		AuxiliaryPrefixes:              auxPrefixes,

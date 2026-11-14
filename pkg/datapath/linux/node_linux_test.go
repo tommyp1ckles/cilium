@@ -111,7 +111,7 @@ func setupNodeSuite(tb testing.TB, addressing node.Addressing, enableIPv6, enabl
 	s := &nodeSuite{
 		ns:         netns.NewNetNS(tb),
 		sysctl:     sysctl.NewDirectSysctl(afero.NewOsFs(), "/proc"),
-		mtuCalc:    mtuConfig.Calculate(1500),
+		mtuCalc:    mtuConfig.Calculate(1500, 0),
 		enableIPv6: enableIPv6,
 		enableIPv4: enableIPv4,
 	}

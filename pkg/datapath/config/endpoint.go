@@ -30,6 +30,7 @@ func Endpoint(ep endpoint.Config, lnc *Config) any {
 
 	cfg.InterfaceIfIndex = uint32(ep.GetIfIndex())
 	cfg.DeviceMTU = uint16(lnc.DeviceMTU)
+	cfg.MTUNorthSouth = uint16(lnc.MTUNorthSouth)
 
 	cfg.EndpointID = uint16(ep.GetID())
 	cfg.EndpointNetNSCookie = ep.GetEndpointNetNsCookie()
