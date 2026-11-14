@@ -7,6 +7,7 @@
 
 #include <linux/ip.h>
 #include "eth.h"
+#include "identity.h"
 #include "ipv6.h"
 
 #define ENDPOINT_KEY_IPV4 1
@@ -183,3 +184,26 @@ ipcache_lookup4(const void *map, __be32 addr, __u32 prefix, __u32 cluster_id)
 	ipcache_lookup6(&cilium_ipcache_v2, addr, V6_CACHE_KEY_LEN, cluster_id)
 #define lookup_ip4_remote_endpoint(addr, cluster_id) \
 	ipcache_lookup4(&cilium_ipcache_v2, addr, V4_CACHE_KEY_LEN, cluster_id)
+
+/* Whether the destination is outside this cluster (world, unknown, or a
+ * remote cluster in a cluster mesh). A missing ipcache entry is treated as
+ * world.
+ */
+static __always_inline bool
+endpoint_is_external(const struct remote_endpoint_info *info)
+{
+	__u32 identity;
+
+	if (!info)
+		return true;
+
+	identity = info->sec_identity;
+
+	return identity == UNKNOWN_ID ||
+	       !identity_is_cluster(identity) ||
+	       /* remote-cluster nodes (share REMOTE_NODE_ID) */
+	       info->flag_remote_cluster ||
+	       /* remote-cluster pods */
+	       (!identity_is_local(identity) && identity >= 100 &&
+		extract_cluster_id_from_identity(identity) != CONFIG(cluster_id));
+}
