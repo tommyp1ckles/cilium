@@ -636,6 +636,10 @@ data:
   mtu: {{ .Values.MTU | quote }}
 {{- end }}
 
+{{- if .Values.mtuNorthSouth }}
+  mtu-north-south: {{ .Values.mtuNorthSouth | quote }}
+{{- end }}
+
 {{- if .Values.eni.enabled }}
   {{- if not .Values.endpointRoutes.enabled }}
   enable-endpoint-routes: "true"

@@ -3533,6 +3533,10 @@ policyDenyResponse: none
 # It changes the MTU for cilium_net@cilium_host, cilium_host@cilium_net,
 # cilium_vxlan and lxc_health interfaces.
 MTU: 0
+# -- Configure the north-south MTU to enforce on external traffic.
+# When non-zero and lower than the detected device MTU, Cilium will enforce
+# this MTU on packets leaving the cluster. Set to 0 to disable enforcement.
+mtuNorthSouth: 0
 # -- Disable the usage of CiliumEndpoint CRD.
 disableEndpointCRD: false
 wellKnownIdentities:
