@@ -69,6 +69,9 @@ const (
 	// value, causing all IPv6 packet reception to be silently discarded.
 	IPv6MinMTU = 1280
 
+	// IPv4MinMTU is the minimum MTU for IPv4 per RFC 791.
+	IPv4MinMTU = 576
+
 	// IPIPv4Overhead is the overhead for the IPv4 header used in IPIP devices.
 	// sizeof(struct iphdr)
 	IPIPv4Overhead = 20
@@ -106,11 +109,12 @@ func NewConfiguration(authKeySize int, ipsecEnabled, encapEnabled, wireguardEnab
 	}
 }
 
-func (c Configuration) Calculate(baseMTU int) RouteMTU {
+func (c Configuration) Calculate(baseMTU int, northSouthMTU int) RouteMTU {
 	return RouteMTU{
 		DeviceMTU:           c.getDeviceMTU(baseMTU),
 		RouteMTU:            c.getRouteMTU(baseMTU),
 		RoutePostEncryptMTU: c.getDeviceMTU(baseMTU),
+		MTUNorthSouth:       c.getMTUNorthSouth(baseMTU, northSouthMTU),
 	}
 }
 
@@ -166,4 +170,17 @@ func (c *Configuration) getDeviceMTU(baseMTU int) int {
 	}
 
 	return baseMTU
+}
+
+func (c *Configuration) getMTUNorthSouth(baseMTU, northSouthMTU int) int {
+	if northSouthMTU == 0 {
+		return 0
+	}
+
+	// If we find our baseMTU is lower than n/s then we disable enforcement.
+	if c.getDeviceMTU(baseMTU) <= northSouthMTU {
+		return 0
+	}
+
+	return northSouthMTU
 }

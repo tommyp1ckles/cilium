@@ -42,6 +42,7 @@ type RouteMTU struct {
 	DeviceMTU           int
 	RouteMTU            int
 	RoutePostEncryptMTU int
+	MTUNorthSouth       int
 }
 
 func (RouteMTU) TableHeader() []string {

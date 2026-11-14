@@ -70,7 +70,7 @@ func (m *MTUManager) Updater(ctx context.Context, health cell.Health) error {
 			)
 		}
 
-		routeMTU := m.Config.Calculate(baseMTU)
+		routeMTU := m.Config.Calculate(baseMTU, m.mtuParams.Config.MTUNorthSouth)
 
 		txn := m.DB.WriteTxn(m.MTUTable)
 

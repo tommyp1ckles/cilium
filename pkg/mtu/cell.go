@@ -67,11 +67,41 @@ type mtuParams struct {
 type Config struct {
 	// Enable route MTU for pod netns when CNI chaining is used
 	EnableRouteMTUForCNIChaining bool
-	MTU                          int
+
+	// MTU is the configured device mtu value. When north-south enforcement
+	// is enabled this serves as the east-west (in-cluster) MTU.
+	MTU int
+
 	// PacketizationLayerPMTUDMode configures kernel packetization layer path mtu discovery on Pod netns.
 	PacketizationLayerPMTUDMode string
 	// PacketizationLayerPMTUDProbeFloor configures packetization layer path mtu discovery probe floor on Pod netns.
 	PacketizationLayerPMTUDProbeFloor int
+
+	// MTUNorthSouth is the configured ns mtu value used for enforcement (no auto-detect).
+	MTUNorthSouth int
+}
+
+func (cc Config) validate() error {
+	if cc.MTUNorthSouth == 0 {
+		return nil
+	}
+
+	if cc.MTUNorthSouth < 0 {
+		return fmt.Errorf("invalid mtu-north-south %d, must be > 0",
+			cc.MTUNorthSouth)
+	}
+
+	if cc.MTUNorthSouth > MaxMTU {
+		return fmt.Errorf("invalid mtu-north-south %d, must be < %d",
+			cc.MTUNorthSouth, MaxMTU)
+	}
+
+	if cc.MTUNorthSouth < IPv4MinMTU {
+		return fmt.Errorf("invalid mtu-north-south %d, must be >= %d",
+			cc.MTUNorthSouth, IPv4MinMTU)
+	}
+
+	return nil
 }
 
 const (
@@ -84,6 +114,7 @@ var defaultConfig = Config{
 	MTU:                               0,
 	PacketizationLayerPMTUDMode:       plpmtudModeDisabled.String(),
 	PacketizationLayerPMTUDProbeFloor: defaultMTUProbeFloor,
+	MTUNorthSouth:                     0,
 }
 
 func (c Config) Flags(flags *pflag.FlagSet) {
@@ -91,6 +122,7 @@ func (c Config) Flags(flags *pflag.FlagSet) {
 	flags.Int("mtu", c.MTU, "Overwrite auto-detected MTU of underlying network")
 	flags.String("packetization-layer-pmtud-mode", plpmtudModeBlackhole.String(), "Enables kernel packetization layer path mtu discovery on Pod netns (if empty will use host setting)")
 	flags.Int("packetization-layer-pmtud-probe-floor", c.PacketizationLayerPMTUDProbeFloor, "Configures packetization layer path mtu discovery probe floor on Pod netns (minimum 48)")
+	flags.Int("mtu-north-south", c.MTUNorthSouth, "North south MTU value to use for enforcement of external traffic. If zero then n/s enforcement is disabled")
 }
 
 type plpmtudMode int
@@ -154,6 +186,10 @@ func newForCell(lc cell.Lifecycle, p mtuParams, cc Config) (MTU, error) {
 		return nil, err
 	}
 
+	if err := cc.validate(); err != nil {
+		return nil, err
+	}
+
 	c := &Configuration{}
 	lc.Append(cell.Hook{
 		OnStart: func(ctx cell.HookContext) error {
@@ -192,7 +228,7 @@ func newForCell(lc cell.Lifecycle, p mtuParams, cc Config) (MTU, error) {
 				txn := p.DB.WriteTxn(p.MTUTable)
 				defer txn.Abort()
 
-				rmtu := c.Calculate(configuredMTU)
+				rmtu := c.Calculate(configuredMTU, cc.MTUNorthSouth)
 
 				rmtu.Prefix = DefaultPrefixV4
 				_, _, err := p.MTUTable.Insert(txn, rmtu)
