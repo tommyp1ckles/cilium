@@ -147,3 +147,27 @@ func TestFeatureSet_extractFromConfigMap(t *testing.T) {
 	assert.True(t, fs[NetworkDriver].Enabled)
 	assert.Equal(t, "eni", fs[CiliumIPAMMode].Mode)
 }
+
+func TestFeatureSet_extractNorthSouthMTUFromConfigMap(t *testing.T) {
+	tests := []struct {
+		name        string
+		data        map[string]string
+		wantEnabled bool
+		wantMode    string
+	}{
+		{name: "unset", data: nil, wantEnabled: false, wantMode: "0"},
+		{name: "ns below mtu", data: map[string]string{"mtu-north-south": "1500", "mtu": "9000"}, wantEnabled: true, wantMode: "1500"},
+		{name: "ns without mtu", data: map[string]string{"mtu-north-south": "1500"}, wantEnabled: true, wantMode: "1500"},
+		{name: "ns above mtu", data: map[string]string{"mtu-north-south": "9000", "mtu": "1500"}, wantEnabled: false, wantMode: "9000"},
+		{name: "ns equal to mtu", data: map[string]string{"mtu-north-south": "9000", "mtu": "9000"}, wantEnabled: false, wantMode: "9000"},
+		{name: "ns zero", data: map[string]string{"mtu-north-south": "0", "mtu": "9000"}, wantEnabled: false, wantMode: "0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := Set{}
+			fs.ExtractFromConfigMap(&corev1.ConfigMap{Data: tt.data})
+			assert.Equal(t, tt.wantEnabled, fs[NorthSouthMTU].Enabled)
+			assert.Equal(t, tt.wantMode, fs[NorthSouthMTU].Mode)
+		})
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/blang/semver/v4"
@@ -133,6 +134,8 @@ const (
 	SubnetTopology Feature = "subnet-topology"
 
 	DummyGroupRefProvider Feature = "register-dummy-group-ref-provider"
+
+	NorthSouthMTU Feature = "mtu-north-south"
 )
 
 // Feature is the name of a Cilium Feature (e.g. l7-proxy, cni chaining mode etc)
@@ -448,6 +451,15 @@ func (fs Set) ExtractFromConfigMap(cm *v1.ConfigMap) {
 
 	fs[DefaultGlobalNamespace] = Status{
 		Enabled: cm.Data[string(DefaultGlobalNamespace)] == "true",
+	}
+
+	ns, _ := strconv.Atoi(cm.Data[string(NorthSouthMTU)])
+	// "mtu" is only present when set explicitly; with auto-detected MTU it is
+	// absent, and the tests check the per-route MTU gap themselves.
+	mtu, _ := strconv.Atoi(cm.Data["mtu"])
+	fs[NorthSouthMTU] = Status{
+		Enabled: ns > 0 && (mtu == 0 || ns < mtu),
+		Mode:    strconv.Itoa(ns),
 	}
 }
 

@@ -227,7 +227,7 @@ func (s *podToPodNoFrag) Run(ctx context.Context, t *check.Test) {
 	}
 
 	t.ForEachIPFamily(func(ipFam features.IPFamily) {
-		mtu := s.deriveMTU(ctx, t, ipFam)
+		mtu := podRouteMTU(ctx, t, *client, ipFam)
 		t.NewAction(s, fmt.Sprintf("ping-%s", ipFam), client, server, ipFam).Run(func(a *check.Action) {
 			payloadSize := mtu - HdrSizeICMPEcho
 			switch ipFam {
@@ -243,51 +243,6 @@ func (s *podToPodNoFrag) Run(ctx context.Context, t *check.Test) {
 		})
 
 	})
-}
-
-func (s *podToPodNoFrag) deriveMTU(ctx context.Context, t *check.Test, ipFam features.IPFamily) int {
-	client := t.Context().RandomClientPod()
-	var mtu int
-
-	ipFlag := ""
-	if ipFam == features.IPFamilyV6 {
-		ipFlag = " -6"
-	}
-	cmd := []string{
-		"/bin/sh", "-c",
-		fmt.Sprintf("ip%s route show default | grep -oE 'mtu [^ ]*' | cut -d' ' -f2", ipFlag),
-	}
-	t.Debugf("Running %s", strings.Join(cmd, " "))
-	mtuBytes, err := client.K8sClient.ExecInPod(ctx, client.Pod.Namespace,
-		client.Pod.Name, "", cmd)
-	if err != nil {
-		t.Fatalf("Failed to get route MTU in pod %s: %s", client, err)
-	}
-	mtuStr := strings.TrimSpace(mtuBytes.String())
-
-	// Derive MTU from pod iface instead
-	if mtuStr == "" {
-		cmd := []string{
-			"/bin/sh", "-c",
-			"cat /sys/class/net/eth0/mtu",
-		}
-		t.Debugf("Running %s", strings.Join(cmd, " "))
-		mtuBytes, err = client.K8sClient.ExecInPod(ctx, client.Pod.Namespace,
-			client.Pod.Name, "", cmd)
-		if err != nil {
-			t.Fatalf("Failed to get eth0 MTU in pod %s: %s", client, err)
-		}
-
-		mtuStr = strings.TrimSpace(mtuBytes.String())
-	}
-
-	mtu, err = strconv.Atoi(mtuStr)
-	if err != nil {
-		t.Fatalf("Failed to parse MTU %s: %s", mtuStr, err)
-	}
-	t.Debugf("Derived MTU: %d", mtu)
-
-	return mtu
 }
 
 func PodToPodMissingIPCache(opts ...Option) check.Scenario {

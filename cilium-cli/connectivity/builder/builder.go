@@ -348,6 +348,7 @@ func concurrentTests(connTests []*check.ConnectivityTest) error {
 		localRedirectPolicy{},
 		localRedirectPolicyWithNodeDNS{},
 		noFragmentation{},
+		mtuNorthSouth{},
 		bgpControlPlane{},
 		multicast{},
 		strictModeEncryption{},
