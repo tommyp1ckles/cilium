@@ -144,6 +144,155 @@ func (s *podToPodEastWestMTU) Run(ctx context.Context, t *check.Test) {
 	}
 }
 
+// HostNetNSToWorldNorthSouthMTU checks that traffic leaving the cluster from the
+// host network namespace is subject to the configured north-south MTU.
+func HostNetNSToWorldNorthSouthMTU() check.Scenario {
+	return &hostNetNSToWorldNorthSouthMTU{
+		ScenarioBase: check.NewScenarioBase(),
+	}
+}
+
+type hostNetNSToWorldNorthSouthMTU struct {
+	check.ScenarioBase
+}
+
+func (s *hostNetNSToWorldNorthSouthMTU) Name() string {
+	return "host-netns-to-world-ns-mtu"
+}
+
+func (s *hostNetNSToWorldNorthSouthMTU) Run(ctx context.Context, t *check.Test) {
+	ct := t.Context()
+	nsMTU := northSouthMTU(t)
+	ip := ct.Params().ExternalIPv4
+	ep := check.HTTPEndpoint(ipToName(ip), ipToURL(ip))
+
+	var i int
+	for _, src := range ct.HostNetNSPodsByNode() {
+		if src.Outside {
+			continue
+		}
+
+		nodeMTU := podRouteMTU(ctx, t, src, features.IPFamilyV4)
+		if nodeMTU-nsMTU < minNorthSouthMTUGap {
+			t.Logf("Skipping node %s: N/S MTU gap %d < required %d (nodeMTU=%d nsMTU=%d)",
+				src.Name(), nodeMTU-nsMTU, minNorthSouthMTUGap, nodeMTU, nsMTU)
+			continue
+		}
+
+		t.NewAction(s, fmt.Sprintf("%s-%d", ep.Name(), i), &src, ep, features.IPFamilyV4).Run(func(a *check.Action) {
+			// Host netns pods do not get the external target CA injected
+			// (only client pods do), so skip TLS verification.
+			a.ExecInPod(ctx, a.CurlCommand(ep, "-k"))
+
+			triggerCmd := []string{"/bin/sh", "-c",
+				fmt.Sprintf("dd if=/dev/zero bs=%d count=1 2>/dev/null | "+
+					"curl -k -X POST --data-binary @- -s --max-time 5 https://%s/ 2>&1 || true",
+					nsMTU+100, ip)}
+			a.Debugf("Running TCP PMTUD trigger: %s", strings.Join(triggerCmd, " "))
+			if _, err := src.K8sClient.ExecInPod(ctx, src.Pod.Namespace, src.Pod.Name, "", triggerCmd); err != nil {
+				a.Debugf("TCP PMTUD trigger to %s failed (server may reject POST): %s", ip, err)
+			}
+
+			mtu, ok := routeGetMTU(ctx, a, src, ip)
+			if !ok {
+				a.Fatalf("No cached PMTU in route to %s, expected mtu %d", ip, nsMTU)
+			}
+			if mtu != nsMTU {
+				a.Fatalf("Cached PMTU to %s is %d, expected north-south MTU %d", ip, mtu, nsMTU)
+			}
+		})
+		i++
+	}
+}
+
+// HostNetNSToPodEastWestMTU checks that in-cluster pod traffic from the host
+// network namespace is not limited by the north-south MTU.
+func HostNetNSToPodEastWestMTU() check.Scenario {
+	return &hostNetNSToPodEastWestMTU{
+		ScenarioBase: check.NewScenarioBase(),
+	}
+}
+
+type hostNetNSToPodEastWestMTU struct {
+	check.ScenarioBase
+}
+
+func (s *hostNetNSToPodEastWestMTU) Name() string {
+	return "host-netns-to-pod-ew-mtu"
+}
+
+func (s *hostNetNSToPodEastWestMTU) Run(ctx context.Context, t *check.Test) {
+	ct := t.Context()
+	nsMTU := northSouthMTU(t)
+
+	// The echo reply leaves the echo pod via the pod route MTU, which can be
+	// lower than the host-to-pod path MTU (e.g. native routing with WireGuard).
+	// The reply is sent without DF, so the pod stack fragments it and Cilium
+	// drops fragmented ICMP. All Cilium pods share the same route MTU, so read
+	// it from a client pod, since the echo image may lack iproute2.
+	var podMTU int
+	for _, client := range ct.ClientPods() {
+		podMTU = podRouteMTU(ctx, t, client, features.IPFamilyV4)
+		break
+	}
+
+	var i int
+	for _, src := range ct.HostNetNSPodsByNode() {
+		if src.Outside {
+			continue
+		}
+
+		var echo check.Pod
+		var found bool
+		for _, pod := range ct.EchoPods() {
+			if pod.Pod.Status.HostIP != src.Pod.Status.HostIP {
+				echo, found = pod, true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("No echo pod found on a different node than host netns pod %s", src.Name())
+		}
+
+		nodeMTU := podRouteMTU(ctx, t, src, features.IPFamilyV4)
+		if nodeMTU-nsMTU < minNorthSouthMTUGap {
+			t.Logf("Skipping node %s: N/S MTU gap %d < required %d (nodeMTU=%d nsMTU=%d)",
+				src.Name(), nodeMTU-nsMTU, minNorthSouthMTUGap, nodeMTU, nsMTU)
+			continue
+		}
+
+		t.NewAction(s, fmt.Sprintf("%s-%d", echo.Name(), i), &src, echo, features.IPFamilyV4).Run(func(a *check.Action) {
+			a.ExecInPod(ctx, a.CurlCommand(echo))
+
+			echoIP := echo.Address(features.IPFamilyV4)
+
+			// Use the kernel's cached path MTU to the echo pod as the basis for
+			// the ping size. The host-side route may have a lower MTU than the
+			// host interface (e.g. 1450 on VXLAN). Pinging at the host device MTU
+			// would hit a "message too long" kernel error unrelated to N/S enforcement.
+			pathMTU := nodeMTU
+			if m, ok := routeGetMTU(ctx, a, src, echoIP); ok {
+				pathMTU = m
+			}
+			if podMTU > 0 && podMTU < pathMTU {
+				pathMTU = podMTU
+			}
+
+			// A DF ping at the path MTU must succeed: host-to-pod traffic is
+			// east-west and must not be limited by the N/S MTU.
+			a.ExecInPod(ctx, ct.PingCommand(echo, features.IPFamilyV4,
+				"-M", "do",
+				"-s", strconv.Itoa(pathMTU-HdrSizeIPv4-HdrSizeICMPEcho),
+			))
+
+			if mtu, ok := routeGetMTU(ctx, a, src, echoIP); ok && mtu <= nsMTU {
+				a.Fatalf("Route from host netns to pod %s has mtu %d, must exceed north-south MTU %d", echoIP, mtu, nsMTU)
+			}
+		})
+		i++
+	}
+}
+
 func northSouthMTU(t *check.Test) int {
 	mode := t.Context().Features[features.NorthSouthMTU].Mode
 	mtu, err := strconv.Atoi(mode)
