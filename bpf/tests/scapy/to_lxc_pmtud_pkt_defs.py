@@ -39,3 +39,22 @@ tc_lxc_ingress_north_south_cluster_endpoint_pre = (
     TCP(sport=tcp_src_one, dport=tcp_dst_one) /
     Raw(pmtud_data)
 )
+
+# Pod-as-server UDP reply (e.g. a DNS response) to an external client.
+# The CT entry is seeded from the client's query, so the reply hits CT_REPLY.
+udp_pod_server_port = 53
+udp_ext_client_port = 40000
+
+tc_lxc_ingress_north_south_udp_reply_pre = (
+    Ether(src=mac_one, dst=mac_two) /
+    IP(src=v4_pod_one, dst=v4_ext_one, flags="DF") /
+    UDP(sport=udp_pod_server_port, dport=udp_ext_client_port) /
+    Raw(pmtud_data)
+)
+
+tc_lxc_ingress_north_south_udp_reply_post = (
+    Ether(src=mac_two, dst=mac_one) /
+    IP(src=v4_ext_one, dst=v4_pod_one, id=0) /
+    ICMP(type="dest-unreach", code="fragmentation-needed", nexthopmtu=MTU_NORTH_SOUTH) /
+    IPerror(bytes(tc_lxc_ingress_north_south_udp_reply_pre[IP])[:ICMP4_MAX_SAMPLE_LEN])
+)

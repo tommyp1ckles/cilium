@@ -50,6 +50,18 @@
 #define BACKEND_PORT		__bpf_htons(8080)
 */
 
+/* GSO size seen by ipv4_needs_frag(). Tests that set it must reset it to
+ * 0 in their CHECK so it doesn't leak into later tests.
+ */
+__u32 mock_gso_size;
+
+#define ctx_gso_size mock_ctx_gso_size
+static __always_inline __u32
+mock_ctx_gso_size(const struct __sk_buff *ctx __maybe_unused)
+{
+	return mock_gso_size;
+}
+
 #include "lib/bpf_lxc.h"
 
 ASSIGN_CONFIG(bool, enable_ipv4, true)
@@ -72,14 +84,6 @@ const __u8 tc_lxc_ingress_north_south_post[] = {
 const __u8 tc_lxc_ingress_north_south_cluster_endpoint_pre[] = {
 	SCAPY_BUF_BYTES(tc_lxc_ingress_north_south_cluster_endpoint_pre)
 };
-
-/*static __always_inline void setup_maps(void)
-{
-	lb_v4_add_service(SVC_IP, SVC_PORT, IPPROTO_TCP, 1, 1);
-	lb_v4_add_backend(SVC_IP, SVC_PORT, 1, 124, BACKEND_IP, BACKEND_PORT,
-			  IPPROTO_TCP, 0);
-	ipcache_v4_add_world_entry();
-}*/
 
 static __always_inline int check_status(const struct __ctx_buff *ctx, __u32 expected)
 {
@@ -191,6 +195,109 @@ int to_lxc_pmtud_cluster_endpoint_check(const struct __ctx_buff *ctx)
 
 	if (l3->protocol == IPPROTO_ICMP)
 		test_fatal("unexpected ICMP packet, PMTUD should not fire for in-cluster endpoint");
+
+	policy_delete_egress_all_entry();
+	test_finish();
+}
+
+/* GSO packet to an external destination. The packet is larger than
+ * mtu_north_south, but each segment (L3 + L4 hdr + gso_size) fits, so it
+ * must be forwarded and not answered with PMTUD.
+ */
+PKTGEN(PROG_TYPE, "to_lxc_pmtud_gso_fits")
+int to_lxc_pmtud_gso_fits_pktgen(struct __ctx_buff *ctx)
+{
+	struct pktgen builder;
+
+	pktgen__init(&builder, ctx);
+	scapy_push_data(&builder,
+			tc_lxc_ingress_north_south_pre,
+			sizeof(tc_lxc_ingress_north_south_pre));
+	pktgen__finish(&builder);
+	return TEST_PASS;
+}
+
+SETUP(PROG_TYPE, "to_lxc_pmtud_gso_fits")
+int to_lxc_pmtud_gso_fits_setup(struct __ctx_buff *ctx)
+{
+	/* 20 (IP) + 20 (TCP) + 1000 = 1040 <= 1200 */
+	mock_gso_size = 1000;
+	policy_add_egress_allow_all_entry();
+	return pod_send_packet(ctx);
+}
+
+CHECK(PROG_TYPE, "to_lxc_pmtud_gso_fits")
+int to_lxc_pmtud_gso_fits_check(const struct __ctx_buff *ctx)
+{
+	void *data, *data_end;
+	struct ethhdr *l2;
+	struct iphdr *l3;
+
+	test_init();
+
+	/* Don't leak the GSO size into the subsequent tests. */
+	mock_gso_size = 0;
+
+	if (check_status(ctx, CTX_ACT_OK))
+		test_fatal("expected CTX_ACT_OK");
+
+	data = (void *)(long)ctx_data(ctx);
+	data_end = (void *)(long)ctx->data_end;
+
+	l2 = data + sizeof(__u32);
+	if ((void *)l2 + sizeof(struct ethhdr) > data_end)
+		test_fatal("l2 out of bounds");
+
+	l3 = (void *)l2 + sizeof(struct ethhdr);
+	if ((void *)l3 + sizeof(struct iphdr) > data_end)
+		test_fatal("l3 out of bounds");
+
+	if (l3->protocol == IPPROTO_ICMP)
+		test_fatal("unexpected ICMP packet, GSO segments fit mtu_north_south");
+
+	policy_delete_egress_all_entry();
+	test_finish();
+}
+
+/* GSO packet to an external destination where each segment exceeds
+ * mtu_north_south: answered with ICMP Frag Needed, same as a non-GSO packet.
+ */
+PKTGEN(PROG_TYPE, "to_lxc_pmtud_gso_too_big")
+int to_lxc_pmtud_gso_too_big_pktgen(struct __ctx_buff *ctx)
+{
+	struct pktgen builder;
+
+	pktgen__init(&builder, ctx);
+	scapy_push_data(&builder,
+			tc_lxc_ingress_north_south_pre,
+			sizeof(tc_lxc_ingress_north_south_pre));
+	pktgen__finish(&builder);
+	return TEST_PASS;
+}
+
+SETUP(PROG_TYPE, "to_lxc_pmtud_gso_too_big")
+int to_lxc_pmtud_gso_too_big_setup(struct __ctx_buff *ctx)
+{
+	/* 20 (IP) + 20 (TCP) + 1300 = 1340 > 1200 */
+	mock_gso_size = 1300;
+	policy_add_egress_allow_all_entry();
+	return pod_send_packet(ctx);
+}
+
+CHECK(PROG_TYPE, "to_lxc_pmtud_gso_too_big")
+int to_lxc_pmtud_gso_too_big_check(const struct __ctx_buff *ctx)
+{
+	test_init();
+
+	/* Don't leak the GSO size into the subsequent tests. */
+	mock_gso_size = 0;
+
+	if (check_status(ctx, CTX_ACT_REDIRECT))
+		test_fatal("expected CTX_ACT_REDIRECT");
+
+	ASSERT_CTX_BUF_OFF("to_lxc_pmtud_gso_too_big", "Ether", ctx, sizeof(__u32),
+			   tc_lxc_ingress_north_south_post,
+			   sizeof(tc_lxc_ingress_north_south_post));
 
 	policy_delete_egress_all_entry();
 	test_finish();
