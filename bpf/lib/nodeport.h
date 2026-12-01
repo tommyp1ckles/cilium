@@ -31,6 +31,7 @@
 #include "fib.h"
 #include "srv6.h"
 #include "vtep.h"
+#include "gso.h"
 
 DECLARE_CONFIG(bool, enable_no_service_endpoints_routable,
 	       "Enable routes when service has 0 endpoints")
@@ -225,49 +226,6 @@ static __always_inline bool dsr_fail_needs_reply(int code __maybe_unused)
 		code == DROP_FRAG_NEEDED;
 }
 
-static __always_inline __maybe_unused __u32
-dsr_wire_len(struct __ctx_buff *ctx __maybe_unused, __u8 nexthdr __maybe_unused,
-	     __u32 l3_len __maybe_unused, int l4_off __maybe_unused,
-	     __u32 total_len)
-{
-	__u32 gso_size = ctx_gso_size(ctx);
-	__u32 l4_len;
-
-	if (!gso_size)
-		return total_len;
-
-	switch (nexthdr) {
-	case IPPROTO_TCP:
-		if (l4_load_tcp_hdrlen(ctx, l4_off, &l4_len) < 0)
-			return total_len;
-		break;
-	case IPPROTO_UDP:
-		l4_len = sizeof(struct udphdr);
-		break;
-	default:
-		return total_len;
-	}
-
-	return l3_len + l4_len + gso_size;
-}
-
-static __always_inline __maybe_unused __u32
-dsr_wire_len6(struct __ctx_buff *ctx, const struct ipv6hdr *ip6,
-	      __u32 total_len)
-{
-	__u8 nexthdr = ip6->nexthdr;
-	int hdrlen;
-
-	if (!ctx_gso_size(ctx))
-		return total_len;
-
-	hdrlen = ipv6_hdrlen(ctx, &nexthdr);
-	if (hdrlen < 0)
-		return total_len;
-
-	return dsr_wire_len(ctx, nexthdr, hdrlen, ETH_HLEN + hdrlen, total_len);
-}
-
 static __always_inline bool dsr_is_too_big(struct __ctx_buff *ctx __maybe_unused,
 					   __u32 expanded_len __maybe_unused)
 {
@@ -437,7 +395,7 @@ static __always_inline int dsr_set_ipip6(struct __ctx_buff *ctx,
 		return DROP_WRITE_ERROR;
 	return 0;
 #  else /* __ctx_is == __ctx_xdp */
-	if (dsr_is_too_big(ctx, dsr_wire_len6(ctx, ip6,
+	if (dsr_is_too_big(ctx, get_wire_len6(ctx, ip6,
 					      bpf_ntohs(ip6->payload_len) +
 					      sizeof(*ip6)) +
 			   sizeof(*ip6))) {
@@ -473,7 +431,7 @@ static __always_inline int dsr_set_ext6(struct __ctx_buff *ctx,
 	if (!need_dsr_info)
 		return 0;
 
-	wire_len = dsr_wire_len6(ctx, ip6, bpf_ntohs(ip6->payload_len) +
+	wire_len = get_wire_len6(ctx, ip6, bpf_ntohs(ip6->payload_len) +
 				 sizeof(struct ipv6hdr));
 
 	if (dsr_is_too_big(ctx, wire_len + sizeof(opt))) {
@@ -549,7 +507,7 @@ static __always_inline int encap_geneve_dsr_opt6(struct __ctx_buff *ctx,
 		set_geneve_dsr_opt6(svc_port, svc_addr, &gopt);
 	}
 
-	total_len = encap_len + dsr_wire_len(ctx, tuple.nexthdr,
+	total_len = encap_len + get_wire_len(ctx, tuple.nexthdr,
 					     l4_off - ETH_HLEN, l4_off,
 					     payload_len);
 
@@ -1844,7 +1802,7 @@ static __always_inline int dsr_set_ipip4(struct __ctx_buff *ctx,
 		return DROP_CSUM_L3;
 	return 0;
 #  else /* __ctx_is == __ctx_xdp */
-	if (dsr_is_too_big(ctx, dsr_wire_len(ctx, ip4->protocol,
+	if (dsr_is_too_big(ctx, get_wire_len(ctx, ip4->protocol,
 					     ipv4_hdrlen(ip4),
 					     ETH_HLEN + ipv4_hdrlen(ip4),
 					     bpf_ntohs(ip4->tot_len)) +
@@ -1882,7 +1840,7 @@ static __always_inline int dsr_set_opt4(struct __ctx_buff *ctx,
 	if (ipv4_hdrlen(ip4) + sizeof(opt) > sizeof(struct iphdr) + MAX_IPOPTLEN)
 		return DROP_CT_INVALID_HDR;
 
-	wire_len = dsr_wire_len(ctx, ip4->protocol, ipv4_hdrlen(ip4),
+	wire_len = get_wire_len(ctx, ip4->protocol, ipv4_hdrlen(ip4),
 				ETH_HLEN + ipv4_hdrlen(ip4),
 				bpf_ntohs(ip4->tot_len));
 
@@ -1967,7 +1925,7 @@ static __always_inline int encap_geneve_dsr_opt4(struct __ctx_buff *ctx, struct 
 		set_geneve_dsr_opt4(svc_port, svc_addr, &gopt);
 	}
 
-	if (dsr_is_too_big(ctx, dsr_wire_len(ctx, ip4->protocol,
+	if (dsr_is_too_big(ctx, get_wire_len(ctx, ip4->protocol,
 					    ipv4_hdrlen(ip4),
 					    ETH_HLEN + ipv4_hdrlen(ip4),
 					    total_len) + encap_len)) {
